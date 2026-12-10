@@ -9,7 +9,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 // sync) and several fixes (custom English font reachable, scan cache, preview).
 
 const ID = 'font-controls'
-const VERSION = '2.3.0'
+const VERSION = '2.3.1'
 const NAME = 'Persian Hermes'
 const $open = atom(false)
 const STYLE_ID = 'hermes-font-controls-style'
@@ -41,7 +41,6 @@ const WIDTH_PRESETS = [
 ]
 const WIDTH_MIN = 480
 const WIDTH_MAX = 1400
-const LEGACY_WIDTH_KEY = 'hermes.plugin.chat-width.chat_width'
 const APP_CHROME_SIZE = 14
 
 const FONT_CANDIDATES = [
@@ -366,15 +365,6 @@ function normalize(saved) {
   s.tabSize = Number(s.tabSize) || 0
   s.sessionSize = Number(s.sessionSize) || 0
   s.userSize = Number(s.userSize) || 0
-  if (!saved || saved.chatWidth === undefined) {
-    // One-time migration from the standalone chat-width plugin (same origin
-    // localStorage, JSON-encoded string). Missing => its own default 768px.
-    try {
-      const raw = window.localStorage.getItem(LEGACY_WIDTH_KEY)
-      const legacy = raw ? JSON.parse(raw) : null
-      if (typeof legacy === 'string' && legacy.trim()) s.chatWidth = legacy.trim()
-    } catch (e) {}
-  }
   s.chatWidth = cleanWidth(s.chatWidth)
   return s
 }
