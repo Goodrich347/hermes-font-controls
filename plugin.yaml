@@ -3,10 +3,10 @@
 
 name: font-controls
 label: Persian Hermes
-version: "2.3.1"
+version: "2.5.1"
 manifest_version: 2
 api_version: 1
-description: "Persian + English font controls for Hermes Desktop: presets, separate Latin face, reply and message sizes, line height, weights, tab and session title sizes, chat width"
+description: "Persian + English font controls for Hermes Desktop: favorite font chips, import font files from Finder, separate Latin face, reply and message sizes, line height, weights, tab and session title sizes, chat width"
 author: Hassan Tavangar
 license: MIT
 homepage: https://github.com/Goodrich347/hermes-font-controls

@@ -3,13 +3,15 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 // Persian Hermes (font-controls) v2 — Persian + English typography for Hermes Desktop.
+// v2.4: import font files from Finder (cached in IndexedDB, no system install needed),
+// Rescan button, regenerated system font list.
 // Lives in a statusbar chip (icon only) that opens a popover, like Glasswork.
 // v2 adds independent sizes for the tab strip titles and the sidebar session
 // titles, a redesigned panel, a shared settings store (pane + route stay in
 // sync) and several fixes (custom English font reachable, scan cache, preview).
 
 const ID = 'font-controls'
-const VERSION = '2.3.1'
+const VERSION = '2.5.1'
 const NAME = 'Persian Hermes'
 const $open = atom(false)
 const STYLE_ID = 'hermes-font-controls-style'
@@ -30,8 +32,11 @@ const DEFAULTS = {
   englishFontCustom: 'Inter',
   tabSize: 0, // 0 = app default (14px)
   sessionSize: 0, // 0 = app default (14px)
-  chatWidth: '768px' // '100%' = Hermes full width; any CSS length works (e.g. 50rem)
+  chatWidth: '768px', // '100%' = Hermes full width; any CSS length works (e.g. 50rem)
+  favorites: ['Abar Mid', 'System'], // Persian quick-switch chips (v2.5)
+  favoritesEn: ['Helvetica', 'SF Pro', 'Avenir Next', 'Optima'] // English quick-switch chips (v2.5.1)
 }
+const MAX_FAVORITES = 10
 const WIDTH_PRESETS = [
   { label: 'Claude', value: '680px' },
   { label: 'Gemini', value: '768px' },
@@ -53,6 +58,7 @@ const FONT_CANDIDATES = [
   "Al Tarikh",
   "American Typewriter",
   "Andale Mono",
+  "Anjoman",
   "Apple Braille",
   "Apple Chancery",
   "Apple Color Emoji",
@@ -78,7 +84,7 @@ const FONT_CANDIDATES = [
   "Baskerville",
   "Beirut",
   "Big Caslon",
-  "Billie Eilish ",
+  "Billie Eilish",
   "Bodoni 72",
   "Bodoni 72 Oldstyle",
   "Bodoni 72 Smallcaps",
@@ -100,9 +106,25 @@ const FONT_CANDIDATES = [
   "Copperplate",
   "Corsiva Hebrew",
   "Courier New",
+  "Cx Mono Trial",
   "DIN Alternate",
   "DIN Condensed",
   "Damascus",
+  "Dastkhat",
+  "Dastkhat Bar",
+  "Dastkhat Bar FaNum",
+  "Dastkhat Bar NoEn",
+  "Dastkhat BarDots",
+  "Dastkhat BarDots FaNum",
+  "Dastkhat BarDots NoEn",
+  "Dastkhat Diamond",
+  "Dastkhat Diamond FaNum",
+  "Dastkhat Diamond NoEn",
+  "Dastkhat Dots",
+  "Dastkhat Dots FaNum",
+  "Dastkhat Dots NoEn",
+  "Dastkhat FaNum",
+  "Dastkhat NoEn",
   "DecoType Naskh",
   "Devanagari MT",
   "Devanagari Sangam MN",
@@ -193,9 +215,9 @@ const FONT_CANDIDATES = [
   "Noto Nastaliq Urdu",
   "Noto Sans Batak",
   "Noto Sans Kannada",
-  "Noto Sans Myanmar",
   "Noto Sans NKo",
   "Noto Sans Oriya",
+  "Noto Sans Sunuwar",
   "Noto Sans Syriac",
   "Noto Sans Tagalog",
   "Noto Serif Myanmar",
@@ -221,7 +243,6 @@ const FONT_CANDIDATES = [
   "ROSSTEN",
   "Raanana",
   "Ray",
-  "Rockwell",
   "Rosie Brown Serif Demo",
   "STIX Two Math",
   "STIX Two Text",
@@ -238,6 +259,13 @@ const FONT_CANDIDATES = [
   "Snell Roundhand",
   "Songti SC",
   "Songti TC",
+  "Space Grotesk",
+  "Suisse Int'l Condensed Trial",
+  "Suisse Int'l Mono Trial",
+  "Suisse Intl Trial",
+  "Suisse Neue Trial",
+  "Suisse Screen Trial",
+  "Suisse Works Trial",
   "Sukhumvit Set",
   "Symbol",
   "Tahoma",
@@ -291,13 +319,6 @@ const EN_FONTS = [
   { value: '__custom__', label: 'Custom…' }
 ]
 
-const PRESETS = [
-  { label: 'Abar', value: 'Abar Mid' },
-  { label: 'Vazirmatn', value: 'Vazirmatn' },
-  { label: 'Estedad', value: 'Estedad' },
-  { label: 'System', value: 'System' }
-]
-const EN_QUICK = ['Helvetica', 'SF Pro', 'Avenir Next', 'Optima']
 
 const WEIGHTS = [
   { label: 'Thin 100', value: 100 },
@@ -351,9 +372,258 @@ const scanCache = { fa: null, en: null }
 function probeInstalled(script) {
   const names = new Set(FONT_CANDIDATES)
   EN_FONTS.forEach(f => { if (f.value !== '__custom__') names.add(f.value) })
+  importedFamilies().forEach(n => names.add(n))
   const out = []
   names.forEach(n => { if (probeWidth(n, script)) out.push(n) })
   return out.sort((a, b) => a.localeCompare(b))
+}
+
+
+// ---------- imported font files (Finder -> IndexedDB cache) ----------
+// The renderer cannot enumerate system fonts (Hermes denies the local-fonts
+// permission), so users can add font files directly. Raw bytes live in
+// IndexedDB (localStorage is ~5MB and base64 would bloat it), and are
+// registered as FontFace objects on every start.
+const DB_NAME = 'hermes-font-controls'
+const DB_STORE = 'fonts'
+const LATIN_RANGE = 'U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD'
+const MAX_FONT_BYTES = 20 * 1024 * 1024
+const $imported = atom([]) // [{ id, family, weight, style, variable, wMin, wMax, fileName, size }]
+const $importMsg = atom('')
+const importedRecs = new Map() // id -> full record (with data)
+const importedFaces = new Map() // id -> FontFace
+const aliasFaces = new Map() // alias family -> { family, faces: FontFace[] }
+let fileInput = null
+
+function idbRun(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(DB_NAME, 1)
+    open.onupgradeneeded = () => {
+      const db = open.result
+      if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE, { keyPath: 'id' })
+    }
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction(DB_STORE, mode)
+      const req = fn(tx.objectStore(DB_STORE))
+      tx.oncomplete = () => { db.close(); resolve(req ? req.result : undefined) }
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error) }
+    }
+  })
+}
+
+// Reads family / weight / style / variable range straight from the sfnt tables.
+// WOFF/WOFF2/TTC are compressed or multi-face: fall back to the file name.
+function parseFontMeta(buf, fileName) {
+  const base = String(fileName || 'Font').replace(/\.[^.]+$/, '')
+  const meta = {
+    family: base.replace(/\[.*\]$/, '').replace(/[-_ ](VariableFont.*|Variable|Regular|Bold|Light|Medium|Thin|Black|SemiBold|Semibold|ExtraBold|ExtraLight|Heavy|Book|Italic|Hairline)$/i, '').trim() || base,
+    weight: 400, style: 'normal', variable: false, wMin: 100, wMax: 900
+  }
+  try {
+    const v = new DataView(buf)
+    const tag = v.getUint32(0)
+    if (tag !== 0x00010000 && tag !== 0x4F54544F && tag !== 0x74727565) return meta
+    const n = v.getUint16(4)
+    const tables = {}
+    for (let i = 0; i < n; i++) {
+      const p = 12 + i * 16
+      const t = String.fromCharCode(v.getUint8(p), v.getUint8(p + 1), v.getUint8(p + 2), v.getUint8(p + 3))
+      tables[t] = v.getUint32(p + 8)
+    }
+    if (tables.name != null) {
+      const o = tables.name
+      const count = v.getUint16(o + 2)
+      const strOff = o + v.getUint16(o + 4)
+      const found = {}
+      const isEn = {}
+      for (let i = 0; i < count; i++) {
+        const r = o + 6 + i * 12
+        const pid = v.getUint16(r), eid = v.getUint16(r + 2), lid = v.getUint16(r + 4)
+        const nid = v.getUint16(r + 6), len = v.getUint16(r + 8), off = v.getUint16(r + 10)
+        if (nid !== 1 && nid !== 2 && nid !== 16 && nid !== 17) continue
+        let s = ''
+        if (pid === 3 || pid === 0) { for (let k = 0; k + 1 < len; k += 2) s += String.fromCharCode(v.getUint16(strOff + off + k)) }
+        else if (pid === 1 && eid === 0) { for (let k = 0; k < len; k++) s += String.fromCharCode(v.getUint8(strOff + off + k)) }
+        else continue
+        s = s.replace(/\u0000/g, '').trim()
+        if (!s) continue
+        const en = pid !== 3 || lid === 0x409
+        if (!found[nid] || (en && !isEn[nid])) { found[nid] = s; isEn[nid] = en }
+      }
+      const fam = found[16] || found[1]
+      if (fam) meta.family = fam
+      if (/italic|oblique/i.test(found[17] || found[2] || '')) meta.style = 'italic'
+    }
+    if (tables['OS/2'] != null) {
+      const w = v.getUint16(tables['OS/2'] + 4)
+      if (w >= 1 && w <= 1000) meta.weight = w
+    }
+    if (tables.fvar != null) {
+      const f = tables.fvar
+      const axesOff = f + v.getUint16(f + 4)
+      const axisCount = v.getUint16(f + 8)
+      const axisSize = v.getUint16(f + 10)
+      for (let i = 0; i < axisCount; i++) {
+        const a = axesOff + i * axisSize
+        if (v.getUint32(a) === 0x77676874) { // 'wght'
+          meta.variable = true
+          meta.wMin = Math.round(v.getInt32(a + 4) / 65536)
+          meta.wMax = Math.round(v.getInt32(a + 12) / 65536)
+        }
+      }
+    }
+  } catch (e) { /* keep the file-name guess */ }
+  return meta
+}
+
+function faceDescriptors(rec, extra) {
+  return {
+    weight: rec.variable ? `${rec.wMin} ${rec.wMax}` : String(rec.weight || 400),
+    style: rec.style || 'normal',
+    ...(extra || {})
+  }
+}
+
+async function registerImported(rec) {
+  const old = importedFaces.get(rec.id)
+  if (old) { try { document.fonts.delete(old) } catch (e) {} }
+  const face = new FontFace(rec.family, rec.data.slice(0), faceDescriptors(rec))
+  await face.load()
+  document.fonts.add(face)
+  importedFaces.set(rec.id, face)
+  importedRecs.set(rec.id, rec)
+}
+
+function importedFamilies() {
+  const s = new Set()
+  importedRecs.forEach(r => s.add(r.family))
+  return s
+}
+
+function publishImported() {
+  const list = []
+  importedRecs.forEach(r => list.push({ id: r.id, family: r.family, weight: r.weight, style: r.style, variable: r.variable, wMin: r.wMin, wMax: r.wMax, fileName: r.fileName, size: r.size }))
+  list.sort((a, b) => a.family.localeCompare(b.family) || (a.weight - b.weight))
+  $imported.set(list)
+}
+
+function invalidateScan() {
+  scanCache.fa = null
+  scanCache.en = null
+}
+
+function clearAliases(name) {
+  const keys = name ? [name] : Array.from(aliasFaces.keys())
+  keys.forEach(k => {
+    const a = aliasFaces.get(k)
+    if (a) a.faces.forEach(f => { try { document.fonts.delete(f) } catch (e) {} })
+    aliasFaces.delete(k)
+  })
+}
+
+// An imported font cannot be reached through CSS local(), so the latin-scoped
+// English face is registered as FontFace objects under the alias name instead.
+function ensureLatinAlias(alias, family) {
+  const cur = aliasFaces.get(alias)
+  if (cur && cur.family === family) return
+  clearAliases()
+  const faces = []
+  importedRecs.forEach(rec => {
+    if (rec.family !== family) return
+    try {
+      const f = new FontFace(alias, rec.data.slice(0), faceDescriptors(rec, { unicodeRange: LATIN_RANGE }))
+      document.fonts.add(f)
+      f.load().catch(() => {})
+      faces.push(f)
+    } catch (e) {}
+  })
+  aliasFaces.set(alias, { family, faces })
+}
+
+async function loadImported() {
+  let recs = []
+  try { recs = (await idbRun('readonly', s => s.getAll())) || [] } catch (e) { return }
+  for (const rec of recs) {
+    try { await registerImported(rec) } catch (e) { /* corrupt entry: skip */ }
+  }
+  publishImported()
+  invalidateScan()
+  mountStyle(current)
+}
+
+async function importFiles(files) {
+  const added = []
+  const errors = []
+  for (const file of files) {
+    try {
+      if (!/\.(ttf|otf|woff2?)$/i.test(file.name)) { errors.push(`${file.name}: not a font file`); continue }
+      if (file.size > MAX_FONT_BYTES) { errors.push(`${file.name}: larger than 20MB`); continue }
+      const data = await file.arrayBuffer()
+      const meta = parseFontMeta(data, file.name)
+      const rec = {
+        id: `${meta.family}|${meta.variable ? 'var' : meta.weight}|${meta.style}`,
+        ...meta, fileName: file.name, size: file.size, data, addedAt: Date.now()
+      }
+      await registerImported(rec)
+      await idbRun('readwrite', s => s.put(rec))
+      added.push(meta.family)
+    } catch (e) {
+      errors.push(`${file.name}: ${(e && e.message) || 'could not load'}`)
+    }
+  }
+  publishImported()
+  invalidateScan()
+  clearAliases()
+  mountStyle(current)
+  return { added, errors }
+}
+
+async function removeImportedFamily(family) {
+  const ids = []
+  importedRecs.forEach((r, id) => { if (r.family === family) ids.push(id) })
+  for (const id of ids) {
+    const face = importedFaces.get(id)
+    if (face) { try { document.fonts.delete(face) } catch (e) {} }
+    importedFaces.delete(id)
+    importedRecs.delete(id)
+    try { await idbRun('readwrite', s => s.delete(id)) } catch (e) {}
+  }
+  clearAliases()
+  publishImported()
+  invalidateScan()
+  mountStyle(current)
+  $importMsg.set(`Removed ${family}`)
+}
+
+// The <input> lives on <body>, not inside the popover: opening Finder blurs the
+// window and may close the popover, which would unmount an in-popover input
+// together with its change handler.
+function openFontFiles() {
+  if (!fileInput) {
+    fileInput = document.createElement('input')
+    fileInput.type = 'file'
+    fileInput.multiple = true
+    fileInput.accept = '.ttf,.otf,.woff,.woff2'
+    fileInput.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;'
+    document.body.appendChild(fileInput)
+  }
+  fileInput.value = ''
+  fileInput.onchange = () => {
+    const files = Array.from(fileInput.files || [])
+    if (!files.length) return
+    $importMsg.set('Importing…')
+    importFiles(files).then(({ added, errors }) => {
+      const fams = Array.from(new Set(added))
+      const parts = []
+      if (fams.length) parts.push(`Added ${fams.join(', ')}`)
+      if (errors.length) parts.push(errors.join(' · '))
+      $importMsg.set(parts.join(' — ') || 'Nothing imported')
+      $open.set(true)
+    })
+  }
+  fileInput.click()
 }
 
 // ---------- shared settings store (pane + route stay in sync) ----------
@@ -366,6 +636,13 @@ function normalize(saved) {
   s.sessionSize = Number(s.sessionSize) || 0
   s.userSize = Number(s.userSize) || 0
   s.chatWidth = cleanWidth(s.chatWidth)
+  // An empty saved list stays empty; only a missing list gets the seed.
+  s.favorites = Array.isArray(s.favorites)
+    ? s.favorites.filter(x => typeof x === 'string' && x.trim()).slice(0, MAX_FAVORITES)
+    : DEFAULTS.favorites.slice()
+  s.favoritesEn = Array.isArray(s.favoritesEn)
+    ? s.favoritesEn.filter(x => typeof x === 'string' && x.trim() && x !== '__custom__').slice(0, MAX_FAVORITES)
+    : DEFAULTS.favoritesEn.slice()
   return s
 }
 function setSettings(next, persist = true) {
@@ -416,14 +693,18 @@ function mountStyle(settings) {
   const customFamily = settings.englishFontCustom && settings.englishFontCustom.trim()
   const latinSrcs = en
     ? (en.value === '__custom__'
-        ? (customFamily ? `local('${customFamily}')` : "local('Helvetica')")
+        ? (customFamily ? `local("${q(customFamily)}")` : "local('Helvetica')")
         : en.srcs)
     : (settings.englishFont && settings.englishFont !== '__custom__'
-        ? `local('${settings.englishFont}')`
+        ? `local("${q(settings.englishFont)}")`
         : "local('Helvetica')")
   const faceKey = settings.englishFont === '__custom__' ? 'c' + (customFamily || '') : settings.englishFont
   const faceName = 'font-controls-latin-' + String(faceKey || 'x').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 24)
-  const latinFace = settings.separate
+  const enFamily = settings.englishFont === '__custom__' ? (customFamily || '') : settings.englishFont
+  const enImported = !!(settings.separate && enFamily && importedFamilies().has(enFamily))
+  if (enImported) ensureLatinAlias(faceName, enFamily)
+  else clearAliases()
+  const latinFace = settings.separate && !enImported
     ? `@font-face {
         font-family: '${faceName}';
         font-style: normal;
@@ -634,6 +915,22 @@ const PANEL_CSS = `
 .fc-root .fcp-row[data-on]{background:color-mix(in srgb,var(--fc-acc) 22%,transparent)}
 .fc-root .fcp-name{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fc-root .fcp-sample{font-size:14px;color:var(--fc-ink2);direction:rtl;flex:none}
+.fc-root .fc-fav{display:inline-flex;align-items:center;border:1px solid var(--fc-line);border-radius:999px;overflow:hidden;transition:all .12s}
+.fc-root .fc-fav[data-on]{border-color:color-mix(in srgb,var(--fc-acc) 70%,transparent);background:color-mix(in srgb,var(--fc-acc) 20%,transparent)}
+.fc-root .fc-fav[data-missing]{opacity:.6;border-style:dashed}
+.fc-root .fc-fav-main{border:0;background:transparent;color:var(--fc-ink2);padding:5px 4px 5px 12px;font-size:12px;cursor:pointer;white-space:nowrap;max-width:150px;overflow:hidden;text-overflow:ellipsis}
+.fc-root .fc-fav[data-on] .fc-fav-main{color:var(--fc-ink)}
+.fc-root .fc-fav-main:hover{color:var(--fc-ink)}
+.fc-root .fc-fav-x{border:0;background:transparent;color:var(--fc-ink3);width:18px;height:18px;margin-right:5px;border-radius:50%;cursor:pointer;font-size:13px;line-height:1;padding:0;display:grid;place-items:center}
+.fc-root .fc-fav-x:hover{color:#ff8a80;background:rgba(255,138,128,.14)}
+.fc-root .fc-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fc-root .fc-msg{font-size:11px;color:var(--fc-ink3);overflow-wrap:anywhere}
+.fc-root .fcp-wrap{display:flex;align-items:center;gap:4px}
+.fc-root .fcp-wrap .fcp-row{flex:1;min-width:0}
+.fc-root .fcp-left{display:flex;align-items:center;gap:7px;min-width:0}
+.fc-root .fcp-tag{flex:none;font-size:9.5px;letter-spacing:.04em;color:var(--fc-acc);border:1px solid color-mix(in srgb,var(--fc-acc) 50%,transparent);border-radius:999px;padding:1px 6px}
+.fc-root .fcp-del{flex:none;width:24px;height:24px;border:0;border-radius:6px;background:transparent;color:var(--fc-ink3);cursor:pointer;font-size:15px;line-height:1}
+.fc-root .fcp-del:hover{color:#ff8a80;background:rgba(255,138,128,.1)}
 .fc-root .fc-empty{padding:14px;font-size:12px;color:var(--fc-ink3);text-align:center}
 `
 
@@ -747,7 +1044,12 @@ function WeightPicker({ label, value, onChange }) {
 function FontPicker({ title, script, current: cur, onPick, onClose }) {
   const [query, setQuery] = useState('')
   const [list, setList] = useState(scanCache[script])
+  const [tick, setTick] = useState(0)
+  const imported = useValue($imported)
+  const msg = useValue($importMsg)
+  const impSet = new Set(imported.map(r => r.family))
   useEscape(true, onClose)
+  useEffect(() => () => { $importMsg.set('') }, [])
   useEffect(() => {
     let alive = true
     const scan = () => { if (!alive) return; scanCache[script] = probeInstalled(script); setList(scanCache[script]) }
@@ -756,7 +1058,8 @@ function FontPicker({ title, script, current: cur, onPick, onClose }) {
     // Embedded faces (Abar) only register once used; rescan after fonts settle.
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => setTimeout(scan, 60)).catch(() => {})
     return () => { alive = false; if (t) clearTimeout(t) }
-  }, [script])
+  }, [script, imported, tick])
+  const rescan = () => { invalidateScan(); setList(null); setTick(x => x + 1) }
 
   const ql = query.trim().toLowerCase()
   const filtered = (list || []).filter(n => n.toLowerCase().includes(ql))
@@ -774,17 +1077,35 @@ function FontPicker({ title, script, current: cur, onPick, onClose }) {
         ]),
         el('button', { type: 'button', className: 'fc-btn fc-ghost', onClick: onClose, 'aria-label': 'Back' }, '← Back')
       ]),
+      el('div', { className: 'fc-tools' }, [
+        el('button', { type: 'button', className: 'fc-btn', onClick: openFontFiles, title: 'Pick .ttf / .otf / .woff files from Finder' }, '+ Add font file'),
+        el('button', { type: 'button', className: 'fc-mini', onClick: rescan, title: 'Scan installed fonts again' }, 'Rescan'),
+        imported.length ? el('span', { className: 'fc-msg' }, `${impSet.size} imported`) : null
+      ]),
+      msg ? el('div', { className: 'fc-msg' }, msg) : null,
       el('input', { className: 'fc-input', placeholder: 'Search fonts…', value: query, onChange: e => setQuery(e.target.value), autoFocus: true, spellCheck: false }),
       el('div', { className: 'fc-list' },
         !list
           ? el('div', { className: 'fc-empty' }, 'Scanning installed fonts…')
           : filtered.length
-          ? filtered.map((n, i) => el('button', {
-              type: 'button', className: 'fcp-row', 'data-on': on(n === cur), onClick: () => onPick(n)
-            }, [
-              el('span', { className: 'fcp-name fcp-r' + i }, n),
-              script === 'fa' ? el('span', { className: 'fcp-sample fcp-r' + i }, 'سلام ۱۲۳') : (n === cur ? el('span', { className: 'fc-opt-num' }, '✓') : null)
-            ], n))
+          ? filtered.map((n, i) => {
+              const isImp = impSet.has(n)
+              const row = el('button', {
+                type: 'button', className: 'fcp-row', 'data-on': on(n === cur), onClick: () => onPick(n)
+              }, [
+                el('span', { className: 'fcp-left' }, [
+                  el('span', { className: 'fcp-name fcp-r' + i }, n),
+                  isImp ? el('span', { className: 'fcp-tag' }, 'Imported') : null
+                ]),
+                script === 'fa' ? el('span', { className: 'fcp-sample fcp-r' + i }, 'سلام ۱۲۳') : (n === cur ? el('span', { className: 'fc-opt-num' }, '✓') : null)
+              ], isImp ? undefined : n)
+              return isImp
+                ? el('div', { className: 'fcp-wrap' }, [
+                    row,
+                    el('button', { type: 'button', className: 'fcp-del', title: `Remove imported ${n}`, 'aria-label': `Remove imported ${n}`, onClick: () => removeImportedFamily(n) }, '×')
+                  ], n)
+                : row
+            })
           : el('div', { className: 'fc-empty' }, 'No matching font')
       ),
       el('div', { className: 'fc-foot' }, [
@@ -804,6 +1125,56 @@ function applyFamily(value) {
   update({ family: value, body: st.body, heading: st.heading })
 }
 
+// One chip per family: picking another cut of Abar replaces the Abar chip.
+function addFavorite(name) {
+  if (!name) return
+  const root = familyRoot(name)
+  const favs = (current.favorites || []).filter(f => f !== name && !(name !== 'System' && f !== 'System' && familyRoot(f) === root))
+  favs.unshift(name)
+  update({ favorites: favs.slice(0, MAX_FAVORITES) })
+}
+function removeFavorite(name) {
+  update({ favorites: (current.favorites || []).filter(f => f !== name) })
+}
+function addFavoriteEn(name) {
+  if (!name || name === '__custom__') return
+  const favs = (current.favoritesEn || []).filter(f => f !== name)
+  favs.unshift(name)
+  update({ favoritesEn: favs.slice(0, MAX_FAVORITES) })
+}
+function removeFavoriteEn(name) {
+  update({ favoritesEn: (current.favoritesEn || []).filter(f => f !== name) })
+}
+function enFavLabel(name) {
+  const f = EN_FONTS.find(x => x.value === name)
+  return f && f.value === name ? f.label.replace(/ \((serif|mono|script)\)$/, '') : name
+}
+// Curated entries resolve through local() aliases (SF Pro -> -apple-system),
+// so only probe names that are not in the curated list.
+function enMissing(name) {
+  if (EN_FONTS.some(f => f.value === name)) return false
+  return !probeWidth(name, 'en')
+}
+function FavChip({ id, label, active, missing, onApply, onRemove }) {
+  return el('div', { className: 'fc-fav', 'data-on': on(active), 'data-missing': on(missing) }, [
+    el('button', {
+      type: 'button', className: 'fc-fav-main',
+      title: missing ? `${id} is not available on this Mac` : id,
+      onClick: onApply
+    }, missing ? [label, el('span', { className: 'fc-chip-sub' }, 'missing')] : label),
+    el('button', {
+      type: 'button', className: 'fc-fav-x', title: `Remove ${label} from favorites`, 'aria-label': `Remove ${label} from favorites`,
+      onClick: onRemove
+    }, '×')
+  ])
+}
+
+function favLabel(name) {
+  if (name === 'System') return 'System'
+  const root = familyRoot(name)
+  return root && root !== name && detectFamilies(name).length > 1 ? root : name
+}
+
 function enLabel(s) {
   if (s.englishFont === '__custom__') return (s.englishFontCustom || '').trim() || 'Custom'
   const f = EN_FONTS.find(x => x.value === s.englishFont)
@@ -817,6 +1188,7 @@ function FontControls() {
   const [avail, setAvail] = useState({})
   const [adv, setAdv] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
+  const imported = useValue($imported)
   useEffect(() => {
     if (!confirmReset) return
     const t = setTimeout(() => setConfirmReset(false), 3000)
@@ -834,16 +1206,16 @@ function FontControls() {
     const run = () => {
       if (!alive) return
       const a = {}
-      PRESETS.forEach(p => { a[p.value] = p.value === 'System' || probeWidth(p.value, 'fa') })
+      ;(current.favorites || []).forEach(n => { a[n] = n === 'System' || probeWidth(n, 'fa') })
       setAvail(a)
     }
     run()
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(run).catch(() => {})
     return () => { alive = false }
-  }, [])
+  }, [(s.favorites || []).join('|'), imported.length])
 
   const root = familyRoot(s.family)
-  const presetOn = p => s.family === p.value || (p.value !== 'System' && familyRoot(p.value) === root && families.includes(s.family))
+  const favOn = n => s.family === n || (n !== 'System' && familyRoot(n) === root && families.includes(s.family))
   const tabV = s.tabSize || APP_CHROME_SIZE
   const sesV = s.sessionSize || APP_CHROME_SIZE
 
@@ -853,8 +1225,8 @@ function FontControls() {
       script: picker,
       current: picker === 'en' ? s.englishFont : s.family,
       onPick: name => {
-        if (picker === 'en') update({ englishFont: name })
-        else applyFamily(name)
+        if (picker === 'en') { update({ englishFont: name }); addFavoriteEn(name) }
+        else { applyFamily(name); addFavorite(name) }
         setPicker(null)
       },
       onClose: () => setPicker(null)
@@ -874,12 +1246,23 @@ function FontControls() {
 
     // Persian font
     el(Section, { title: 'Persian font', hint: 'Chat + interface' }, [
-      el('div', { className: 'fc-chips' }, PRESETS.map(p => el('button', {
-        type: 'button', className: 'fc-chip', 'data-on': on(presetOn(p)),
-        'data-missing': on(avail[p.value] === false),
-        title: avail[p.value] === false ? `${p.label} is not installed on this Mac` : p.label,
-        onClick: () => applyFamily(p.value)
-      }, avail[p.value] === false ? [p.label, el('span', { className: 'fc-chip-sub' }, 'not installed')] : p.label, p.value))),
+      (s.favorites || []).length
+        ? el('div', { className: 'fc-chips' }, s.favorites.map(n => {
+            const label = favLabel(n)
+            const missing = avail[n] === false
+            return el('div', { className: 'fc-fav', 'data-on': on(favOn(n)), 'data-missing': on(missing) }, [
+              el('button', {
+                type: 'button', className: 'fc-fav-main',
+                title: missing ? `${n} is not available on this Mac` : n,
+                onClick: () => applyFamily(n)
+              }, missing ? [label, el('span', { className: 'fc-chip-sub' }, 'missing')] : label),
+              el('button', {
+                type: 'button', className: 'fc-fav-x', title: `Remove ${label} from favorites`, 'aria-label': `Remove ${label} from favorites`,
+                onClick: () => removeFavorite(n)
+              }, '×')
+            ], n)
+          }))
+        : el('div', { className: 'fc-sec-hint' }, 'Pick a font with Browse… and it will stay here for quick switching.'),
       el('div', { className: 'fc-cur' }, [
         el('div', { className: 'fc-cur-sample' }, 'سلام'),
         el('div', { className: 'fc-cur-info' }, [
@@ -906,7 +1289,10 @@ function FontControls() {
         el(Switch, { checked: !!s.separate, label: 'Separate English face', onChange: v => update({ separate: v }) })
       ]),
       s.separate ? el('div', { className: 'fc-chips' }, [
-        ...EN_QUICK.map(n => el('button', { type: 'button', className: 'fc-chip', 'data-on': on(s.englishFont === n), onClick: () => update({ englishFont: n }) }, n, n)),
+        ...(s.favoritesEn || []).map(n => el(FavChip, {
+          id: n, label: enFavLabel(n), active: s.englishFont === n, missing: enMissing(n),
+          onApply: () => update({ englishFont: n }), onRemove: () => removeFavoriteEn(n)
+        }, undefined, n)),
         el('button', { type: 'button', className: 'fc-chip', 'data-on': on(s.englishFont === '__custom__'), onClick: () => update({ englishFont: '__custom__' }) }, 'Custom…', '__custom__')
       ]) : null,
       s.separate ? el('div', { className: 'fc-row' }, [
@@ -1052,12 +1438,19 @@ export default {
     Promise.resolve(ctx.storage.get('settings'))
       .then(saved => setSettings(normalize(saved), false))
       .catch(() => setSettings({ ...DEFAULTS }, false))
+      .then(() => loadImported())
+      .catch(() => {})
 
     if (typeof ctx.onDispose === 'function') {
       ctx.onDispose(() => {
         clearTimeout(saveTimer)
         listeners.clear()
         if (probeEl) { probeEl.remove(); probeEl = null }
+        if (fileInput) { fileInput.remove(); fileInput = null }
+        importedFaces.forEach(f => { try { document.fonts.delete(f) } catch (e) {} })
+        importedFaces.clear()
+        importedRecs.clear()
+        clearAliases()
         const p = document.getElementById(PANEL_STYLE_ID)
         if (p) p.remove()
       })
@@ -1071,7 +1464,7 @@ export default {
     ctx.register({
       id: ID + '-cmd',
       area: PALETTE_AREA,
-      data: { id: 'font.open', label: NAME + ': fonts & chat width', keywords: ['font', 'فونت', 'persian', 'width', 'chat width', 'عرض', 'typography', 'typeface', 'font size', 'line height', 'tab', 'session title'], run: () => $open.set(true) }
+      data: { id: 'font.open', label: NAME + ': fonts & chat width', keywords: ['import font', 'add font file', 'font', 'فونت', 'persian', 'width', 'chat width', 'عرض', 'typography', 'typeface', 'font size', 'line height', 'tab', 'session title'], run: () => $open.set(true) }
     })
   }
 }
