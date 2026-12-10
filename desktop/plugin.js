@@ -9,7 +9,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 // sync) and several fixes (custom English font reachable, scan cache, preview).
 
 const ID = 'font-controls'
-const VERSION = '2.2.0'
+const VERSION = '2.3.0'
 const NAME = 'Persian Hermes'
 const $open = atom(false)
 const STYLE_ID = 'hermes-font-controls-style'
@@ -20,7 +20,8 @@ const DEFAULTS = {
   family: 'Abar Mid',
   body: '"Abar Mid", "Abar High", system-ui, -apple-system, sans-serif',
   heading: '"Abar High", "Abar Mid", system-ui, sans-serif',
-  size: 16,
+  size: 16, // Hermes replies
+  userSize: 0, // your own messages; 0 = same as replies
   lineHeight: 1.75,
   weight: 400,
   headingWeight: 700,
@@ -364,6 +365,7 @@ function normalize(saved) {
   const s = saved && typeof saved === 'object' ? { ...DEFAULTS, ...saved } : { ...DEFAULTS }
   s.tabSize = Number(s.tabSize) || 0
   s.sessionSize = Number(s.sessionSize) || 0
+  s.userSize = Number(s.userSize) || 0
   if (!saved || saved.chatWidth === undefined) {
     // One-time migration from the standalone chat-width plugin (same origin
     // localStorage, JSON-encoded string). Missing => its own default 768px.
@@ -444,6 +446,7 @@ function mountStyle(settings) {
   const bodyStack = settings.separate ? `"${faceName}", ${settings.body}` : settings.body
   const headingStack = settings.separate ? `"${faceName}", ${settings.heading}` : settings.heading
   const tab = Number(settings.tabSize) || 0
+  const meSize = Number(settings.userSize) || settings.size
   const ses = Number(settings.sessionSize) || 0
   const cw = cleanWidth(settings.chatWidth)
   const widthCss = cw === '100%' ? `
@@ -475,6 +478,7 @@ function mountStyle(settings) {
     :root {
       color-scheme: dark;
       --hermes-user-font-size: ${settings.size}px;
+      --hermes-me-font-size: ${meSize}px;
       --hermes-user-line-height: ${settings.lineHeight};
       --hermes-user-weight: ${settings.weight};
       --hermes-user-heading-weight: ${settings.headingWeight};
@@ -494,11 +498,17 @@ function mountStyle(settings) {
     [data-slot="aui_user-inline-text"], [data-slot="composer-rich-input"] {
       font-family: ${bodyStack} !important;
     }
-    [data-slot="aui_assistant-message-content"] .aui-md :where(p, li, td, th, div, blockquote, ul, ol),
-    [data-slot="aui_user-inline-text"] {
+    [data-slot="aui_assistant-message-content"] .aui-md :where(p, li, td, th, div, blockquote, ul, ol) {
       font-family: ${bodyStack} !important;
       font-weight: ${settings.weight} !important;
       font-size: var(--hermes-user-font-size) !important;
+      line-height: var(--hermes-user-line-height) !important;
+    }
+    /* Your own messages get their own size (falls back to the reply size). */
+    [data-slot="aui_user-message-text"], [data-slot="aui_user-inline-text"] {
+      font-family: ${bodyStack} !important;
+      font-weight: ${settings.weight} !important;
+      font-size: var(--hermes-me-font-size) !important;
       line-height: var(--hermes-user-line-height) !important;
     }
     [data-slot="aui_assistant-message-content"] .aui-md :where(strong, b) {
@@ -527,6 +537,12 @@ function mountStyle(settings) {
       font-family: ${headingStack} !important;
       font-weight: ${settings.headingWeight} !important;
       font-size: ${Math.round(settings.size * 1.25)}px !important;
+    }
+    .fc-root .fc-pv-me {
+      font-family: ${bodyStack} !important;
+      font-size: ${meSize}px !important;
+      line-height: ${settings.lineHeight} !important;
+      font-weight: ${settings.weight} !important;
     }
     .fc-root .fc-pv-tab { font-family: ${bodyStack} !important; font-size: ${tab || APP_CHROME_SIZE}px !important; }
     .fc-root .fc-pv-ses { font-family: ${bodyStack} !important; font-size: ${ses || APP_CHROME_SIZE}px !important; }
@@ -609,6 +625,7 @@ const PANEL_CSS = `
 .fc-root .fc-pv-ses-t{unicode-bidi:plaintext;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:inherit !important}
 .fc-root .fc-pv-ses-m{font-size:11px;color:var(--fc-ink3);flex:none}
 .fc-root .fc-pv-text{unicode-bidi:plaintext;text-align:start;color:var(--fc-ink)}
+.fc-root .fc-pv-me{align-self:flex-end;max-width:88%;padding:6px 11px;border-radius:13px;background:var(--fc-fill2);unicode-bidi:plaintext;text-align:start;color:var(--fc-ink)}
 .fc-root .fc-pv-cap{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--fc-ink3)}
 .fc-root .fc-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px}
 .fc-root .fc-note{font-size:11px;color:var(--fc-ink3)}
@@ -674,7 +691,7 @@ function Section({ title, hint, children }) {
   ])
 }
 
-function Slider({ label, desc, value, min, max, step, display, onChange, auto, onAuto }) {
+function Slider({ label, desc, value, min, max, step, display, onChange, auto, onAuto, autoLabel = 'Auto', autoTitle = 'Use the app default size' }) {
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100))
   return el('div', { className: 'fc-field' }, [
     el('div', { className: 'fc-row' }, [
@@ -683,7 +700,7 @@ function Slider({ label, desc, value, min, max, step, display, onChange, auto, o
         desc ? el('div', { className: 'fc-desc' }, desc) : null
       ]),
       el('div', { className: 'fc-row-r' }, [
-        onAuto ? el('button', { type: 'button', className: 'fc-mini', 'data-on': on(auto), title: 'Use the app default size', onClick: onAuto }, 'Auto') : null,
+        onAuto ? el('button', { type: 'button', className: 'fc-mini', 'data-on': on(auto), title: autoTitle, onClick: onAuto }, autoLabel) : null,
         el('span', { className: 'fc-val', 'data-dim': on(auto) }, display)
       ])
     ]),
@@ -917,7 +934,13 @@ function FontControls() {
 
     // Chat text
     el(Section, { title: 'Chat text', hint: 'Messages' }, [
-      el(Slider, { label: 'Text size', value: s.size, min: 12, max: 24, step: 1, display: `${s.size}px`, onChange: v => update({ size: v }) }),
+      el(Slider, { label: 'Hermes replies', desc: 'Text written by Hermes', value: s.size, min: 12, max: 24, step: 1, display: `${s.size}px`, onChange: v => update({ size: v }) }),
+      el(Slider, {
+        label: 'My messages', desc: 'What you send', value: s.userSize || s.size, min: 12, max: 24, step: 1,
+        auto: !s.userSize, autoLabel: 'Same', autoTitle: 'Follow the Hermes replies size',
+        display: `${s.userSize || s.size}px`,
+        onChange: v => update({ userSize: v }), onAuto: () => update({ userSize: 0 })
+      }),
       el(Slider, { label: 'Line height', value: s.lineHeight, min: 1.2, max: 2.5, step: 0.05, display: Number(s.lineHeight).toFixed(2), onChange: v => update({ lineHeight: v }) }),
       el('div', { className: 'fc-grid2' }, [
         el(WeightPicker, { label: 'Body weight', value: s.weight, onChange: v => update({ weight: v }) }),
@@ -973,6 +996,7 @@ function FontControls() {
             el('span', { className: 'fc-pv-ses-m' }, '8m')
           ])
         ]),
+        el('div', { className: 'fc-pv-me' }, 'پیام من: فونت چت رو درشت تر کن 🙂'),
         el('div', { className: 'fc-pv-text fc-pv-head' }, 'تیتر نمونه Quick Brown Fox'),
         el('div', { className: 'fc-pv-text fc-pv-body' }, 'سلام حسن! این یک متن نمونه برای بررسی فونت است؛ با English words و اعداد ۱۲۳۴ و 2026 در یک خط.')
       ])
