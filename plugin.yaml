@@ -3,10 +3,10 @@
 
 name: font-controls
 label: Font Controls (Persian)
-version: "1.0.0"
+version: "2.0.0"
 manifest_version: 2
 api_version: 1
-description: "Persian + English font controls for Hermes Desktop: Abar/Vazirmatn presets, separate Latin face, size, line height, weights"
+description: "Persian + English font controls for Hermes Desktop: presets, separate Latin face, size, line height, weights, tab and session title sizes"
 author: Hassan Tavangar
 license: MIT
 homepage: https://github.com/Goodrich347/hermes-font-controls
