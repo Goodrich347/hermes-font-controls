@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Hassan Tavangar
 
 name: font-controls
-label: Font Controls (Persian)
-version: "2.0.0"
+label: Persian Hermes
+version: "2.1.0"
 manifest_version: 2
 api_version: 1
 description: "Persian + English font controls for Hermes Desktop: presets, separate Latin face, size, line height, weights, tab and session title sizes"

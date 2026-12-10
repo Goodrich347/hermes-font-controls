@@ -1,14 +1,17 @@
-import { host, PALETTE_AREA, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@hermes/plugin-sdk'
+import { atom, PALETTE_AREA, Popover, PopoverContent, PopoverTrigger, STATUSBAR_AREAS, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-// Font Controls v2 — Persian + English typography for Hermes Desktop.
+// Persian Hermes (font-controls) v2 — Persian + English typography for Hermes Desktop.
+// Lives in a statusbar chip (icon only) that opens a popover, like Glasswork.
 // v2 adds independent sizes for the tab strip titles and the sidebar session
 // titles, a redesigned panel, a shared settings store (pane + route stay in
 // sync) and several fixes (custom English font reachable, scan cache, preview).
 
 const ID = 'font-controls'
-const VERSION = '2.0.0'
+const VERSION = '2.1.0'
+const NAME = 'Persian Hermes'
+const $open = atom(false)
 const STYLE_ID = 'hermes-font-controls-style'
 const PANEL_STYLE_ID = 'hermes-font-controls-panel'
 let pluginCtx
@@ -491,7 +494,7 @@ const PANEL_CSS = `
 .fc-root{--fc-ink:var(--ui-text-primary,#ececee);--fc-ink2:var(--ui-text-secondary,#a8acb3);--fc-ink3:color-mix(in srgb,var(--fc-ink) 52%,transparent);--fc-line:color-mix(in srgb,var(--fc-ink) 10%,transparent);--fc-fill:color-mix(in srgb,var(--fc-ink) 4%,transparent);--fc-fill2:color-mix(in srgb,var(--fc-ink) 8%,transparent);--fc-acc:var(--ui-accent,#4c7dff);--fc-solid:rgb(24,27,33);--fc-ui:"Space Grotesk","Abar Mid",-apple-system,system-ui,sans-serif;
   display:flex;flex-direction:column;gap:16px;padding:16px 14px 22px;color:var(--fc-ink);font-size:12.5px;line-height:1.45;direction:ltr;text-align:left;max-width:440px;box-sizing:border-box}
 .fc-root.fc-root{font-family:var(--fc-ui) !important;font-weight:400 !important}
-.fc-root :where(button,input,textarea,label,span,div,section,header,footer){font-family:var(--fc-ui) !important;font-weight:inherit !important;box-sizing:border-box}
+.fc-root :where(button,input,textarea,label,span,div,section,header,footer):not(.codicon){font-family:var(--fc-ui) !important;font-weight:inherit !important;box-sizing:border-box}
 .fc-root button{outline:none}
 .fc-root button:focus-visible,.fc-root input:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--fc-acc) 60%,transparent)}
 .fc-root .fc-head{display:flex;align-items:center;gap:11px;padding:0 2px}
@@ -567,7 +570,14 @@ const PANEL_CSS = `
 .fc-root .fc-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px}
 .fc-root .fc-note{font-size:11px;color:var(--fc-ink3)}
 .fc-root .fc-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.62);padding:16px}
-.fc-root .fc-modal{display:flex;flex-direction:column;gap:10px;width:460px;max-width:92vw;height:500px;max-height:84vh;padding:14px;border-radius:15px;border:1px solid var(--fc-line);background:var(--fc-solid);box-shadow:0 24px 70px rgba(0,0,0,.6);color:var(--fc-ink)}
+.fc-root .fc-modal{display:flex;flex-direction:column;gap:10px;height:min(560px,78vh);color:var(--fc-ink)}
+.fc-root .fc-logo .codicon{font-family:codicon !important;font-size:18px;color:#fff}
+.fc-pop{width:372px;max-width:92vw;padding:0 !important;border-radius:16px !important;overflow:hidden;background:rgb(22,25,32) !important;color:#f3f4f6;box-shadow:0 24px 48px -12px rgba(0,0,0,.75),0 0 0 1px rgba(255,255,255,.12) !important;border:0 !important}
+.fc-pop-scroll{max-height:min(720px,82vh);overflow-y:auto;overscroll-behavior:contain}
+.fc-pop .fc-root{max-width:none}
+.fc-chip-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:18px;border:0;padding:0;border-radius:5px;background:transparent;color:var(--ui-text-secondary,#a9adb5);cursor:pointer;transition:color .12s,background .12s}
+.fc-chip-btn:hover,.fc-chip-btn[data-state=open]{color:var(--ui-text-primary,#eee);background:color-mix(in srgb,var(--ui-text-primary,#fff) 9%,transparent)}
+.fc-chip-btn .codicon{font-size:13px}
 .fc-root .fc-list{flex:1;overflow-y:auto;border-radius:10px;border:1px solid var(--fc-line);padding:4px}
 .fc-root .fcp-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;border:0;background:transparent;color:var(--fc-ink);padding:8px 10px;border-radius:7px;cursor:pointer;text-align:left}
 .fc-root .fcp-row:hover{background:var(--fc-fill2)}
@@ -690,15 +700,15 @@ function FontPicker({ title, script, current: cur, onPick, onClose }) {
   // (inline styles can't carry !important, and the app forces button fonts).
   const rowCss = filtered.map((n, i) => `.fc-root .fcp-r${i}{font-family:"${q(n)}",sans-serif !important}`).join('\n')
 
-  return el('div', { className: 'fc-overlay', onClick: onClose },
-    el('div', { className: 'fc-modal', role: 'dialog', 'aria-label': title, onClick: e => e.stopPropagation() }, [
+  return el('div', { className: 'fc-root fc-pick' },
+    el('div', { className: 'fc-modal', role: 'dialog', 'aria-label': title }, [
       el('style', { dangerouslySetInnerHTML: { __html: rowCss } }),
       el('div', { className: 'fc-row' }, [
         el('div', {}, [
           el('div', { className: 'fc-title' }, title),
           el('div', { className: 'fc-sub' }, list ? `${filtered.length} of ${list.length} installed fonts` : 'Scanning installed fonts…')
         ]),
-        el('button', { type: 'button', className: 'fc-btn fc-ghost', onClick: onClose, 'aria-label': 'Close' }, '✕')
+        el('button', { type: 'button', className: 'fc-btn fc-ghost', onClick: onClose, 'aria-label': 'Back' }, '← Back')
       ]),
       el('input', { className: 'fc-input', placeholder: 'Search fonts…', value: query, onChange: e => setQuery(e.target.value), autoFocus: true, spellCheck: false }),
       el('div', { className: 'fc-list' },
@@ -714,7 +724,7 @@ function FontPicker({ title, script, current: cur, onPick, onClose }) {
           : el('div', { className: 'fc-empty' }, 'No matching font')
       ),
       el('div', { className: 'fc-foot' }, [
-        el('span', { className: 'fc-note' }, 'Esc to close'),
+        el('span', { className: 'fc-note' }, 'Esc to go back'),
         el('button', { type: 'button', className: 'fc-btn', onClick: onClose }, 'Cancel')
       ])
     ])
@@ -773,12 +783,26 @@ function FontControls() {
   const tabV = s.tabSize || APP_CHROME_SIZE
   const sesV = s.sessionSize || APP_CHROME_SIZE
 
+  if (picker) {
+    return el(FontPicker, {
+      title: picker === 'en' ? 'English font' : 'Persian font',
+      script: picker,
+      current: picker === 'en' ? s.englishFont : s.family,
+      onPick: name => {
+        if (picker === 'en') update({ englishFont: name })
+        else applyFamily(name)
+        setPicker(null)
+      },
+      onClose: () => setPicker(null)
+    })
+  }
+
   return el('div', { className: 'fc-root' }, [
     // Header
     el('header', { className: 'fc-head' }, [
-      el('div', { className: 'fc-logo' }, 'Aa'),
+      el('div', { className: 'fc-logo' }, el('i', { className: 'codicon codicon-text-size' })),
       el('div', {}, [
-        el('div', { className: 'fc-title' }, 'Typography'),
+        el('div', { className: 'fc-title' }, NAME),
         el('div', { className: 'fc-sub' }, 'Persian & English fonts for Hermes')
       ]),
       el('span', { className: 'fc-badge' }, 'v' + VERSION)
@@ -900,25 +924,37 @@ function FontControls() {
     el('footer', { className: 'fc-foot' }, [
       el('span', { className: 'fc-note' }, 'Applies instantly · saved automatically'),
       el('button', { type: 'button', className: 'fc-btn fc-ghost fc-danger', 'data-on': on(confirmReset), onClick: onReset }, confirmReset ? 'Click again to reset' : 'Reset all')
-    ]),
-
-    picker ? el(FontPicker, {
-      title: picker === 'en' ? 'English font' : 'Persian font',
-      script: picker,
-      current: picker === 'en' ? s.englishFont : s.family,
-      onPick: name => {
-        if (picker === 'en') update({ englishFont: name })
-        else applyFamily(name)
-        setPicker(null)
-      },
-      onClose: () => setPicker(null)
-    }) : null
+    ])
   ])
+}
+
+// Icon-only statusbar chip; the button sits directly under PopoverTrigger
+// (no Tip wrapper) so the popover anchors to the chip, not the page top.
+function StatusChip() {
+  const open = useValue($open)
+  return jsxs(Popover, {
+    open,
+    onOpenChange: v => $open.set(Boolean(v)),
+    children: [
+      jsx(PopoverTrigger, {
+        asChild: true,
+        children: jsx('button', {
+          type: 'button', className: 'fc-chip-btn', title: NAME, 'aria-label': NAME,
+          children: jsx('i', { className: 'codicon codicon-text-size' })
+        })
+      }),
+      jsx(PopoverContent, {
+        align: 'end', side: 'top', sideOffset: 8, className: 'fc-pop',
+        style: { width: 372, maxWidth: '92vw' },
+        children: jsx('div', { className: 'fc-pop-scroll', children: jsx(FontControls, {}) })
+      })
+    ]
+  })
 }
 
 export default {
   id: ID, // must match the folder name
-  name: 'Font Controls',
+  name: NAME,
   version: VERSION,
   register(ctx) {
     pluginCtx = ctx
@@ -941,29 +977,14 @@ export default {
     }
 
     ctx.register({
-      id: ID + '-pane',
-      area: 'panes',
-      title: 'فونت',
-      data: { placement: 'right', width: 340 },
-      render: () => jsx(FontControls, {})
-    })
-
-    // One-click access: sidebar row + a route page with the same controls + ⌘K.
-    ctx.register({
-      id: ID + '-route',
-      area: ROUTES_AREA,
-      data: { path: '/font' },
-      render: () => jsx('div', { style: { maxWidth: 480, margin: '0 auto', padding: '20px 16px' }, children: jsx(FontControls, {}) })
-    })
-    ctx.register({
-      id: ID + '-nav',
-      area: SIDEBAR_NAV_AREA,
-      data: { path: '/font', label: 'فونت', codicon: 'edit' }
+      id: ID + '-chip',
+      area: STATUSBAR_AREAS.right,
+      render: () => jsx(StatusChip, {})
     })
     ctx.register({
       id: ID + '-cmd',
       area: PALETTE_AREA,
-      data: { id: 'font.open', label: 'Open font settings · تنظیمات فونت', keywords: ['font', 'فونت', 'typography', 'typeface', 'font size', 'line height', 'tab', 'session title'], run: () => host.navigate('/font') }
+      data: { id: 'font.open', label: NAME + ': font settings', keywords: ['font', 'فونت', 'persian', 'typography', 'typeface', 'font size', 'line height', 'tab', 'session title'], run: () => $open.set(true) }
     })
   }
 }
