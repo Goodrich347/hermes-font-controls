@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Hassan Tavangar
+
+name: font-controls
+label: Font Controls (Persian)
+version: "1.0.0"
+manifest_version: 2
+api_version: 1
+description: "Persian + English font controls for Hermes Desktop: Abar/Vazirmatn presets, separate Latin face, size, line height, weights"
+author: Hassan Tavangar
+license: MIT
+homepage: https://github.com/Goodrich347/hermes-font-controls
+tags: [desktop, font, persian, rtl, typography]
+requires_hermes: ">=0.21.3"
+category: desktop
+tier: community
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
