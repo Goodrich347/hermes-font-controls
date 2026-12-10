@@ -9,7 +9,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 // sync) and several fixes (custom English font reachable, scan cache, preview).
 
 const ID = 'font-controls'
-const VERSION = '2.1.0'
+const VERSION = '2.2.0'
 const NAME = 'Persian Hermes'
 const $open = atom(false)
 const STYLE_ID = 'hermes-font-controls-style'
@@ -28,8 +28,19 @@ const DEFAULTS = {
   englishFont: 'Helvetica',
   englishFontCustom: 'Inter',
   tabSize: 0, // 0 = app default (14px)
-  sessionSize: 0 // 0 = app default (14px)
+  sessionSize: 0, // 0 = app default (14px)
+  chatWidth: '768px' // '100%' = Hermes full width; any CSS length works (e.g. 50rem)
 }
+const WIDTH_PRESETS = [
+  { label: 'Claude', value: '680px' },
+  { label: 'Gemini', value: '768px' },
+  { label: 'Wide', value: '840px' },
+  { label: 'Roomy', value: '960px' },
+  { label: 'Full', value: '100%' }
+]
+const WIDTH_MIN = 480
+const WIDTH_MAX = 1400
+const LEGACY_WIDTH_KEY = 'hermes.plugin.chat-width.chat_width'
 const APP_CHROME_SIZE = 14
 
 const FONT_CANDIDATES = [
@@ -353,6 +364,16 @@ function normalize(saved) {
   const s = saved && typeof saved === 'object' ? { ...DEFAULTS, ...saved } : { ...DEFAULTS }
   s.tabSize = Number(s.tabSize) || 0
   s.sessionSize = Number(s.sessionSize) || 0
+  if (!saved || saved.chatWidth === undefined) {
+    // One-time migration from the standalone chat-width plugin (same origin
+    // localStorage, JSON-encoded string). Missing => its own default 768px.
+    try {
+      const raw = window.localStorage.getItem(LEGACY_WIDTH_KEY)
+      const legacy = raw ? JSON.parse(raw) : null
+      if (typeof legacy === 'string' && legacy.trim()) s.chatWidth = legacy.trim()
+    } catch (e) {}
+  }
+  s.chatWidth = cleanWidth(s.chatWidth)
   return s
 }
 function setSettings(next, persist = true) {
@@ -374,6 +395,18 @@ function useSettings() {
     return () => { listeners.delete(setS) }
   }, [])
   return s
+}
+
+function cleanWidth(w) {
+  const v = String(w == null ? '' : w).trim()
+  if (!v) return DEFAULTS.chatWidth
+  if (/^\d+(\.\d+)?$/.test(v)) return v + 'px'
+  // Allow only plain CSS lengths / percentages — nothing that can break out of the rule.
+  return /^\d+(\.\d+)?(px|rem|em|vw|%|ch)$/.test(v) ? v : DEFAULTS.chatWidth
+}
+function widthPx(w) {
+  const m = /^(\d+(?:\.\d+)?)px$/.exec(w || '')
+  return m ? Math.round(Number(m[1])) : null
 }
 
 // ---------- stylesheet ----------
@@ -412,6 +445,15 @@ function mountStyle(settings) {
   const headingStack = settings.separate ? `"${faceName}", ${settings.heading}` : settings.heading
   const tab = Number(settings.tabSize) || 0
   const ses = Number(settings.sessionSize) || 0
+  const cw = cleanWidth(settings.chatWidth)
+  const widthCss = cw === '100%' ? `
+    :root { --composer-width: 100% !important; }
+    [data-slot="aui_thread-content"] { max-width: 100% !important; width: 100% !important; }
+    [data-slot="composer-dock"] { width: calc(100% - 2rem + 10px) !important; }` : `
+    :root { --composer-width: ${cw} !important; }
+    [data-slot="aui_thread-content"] { max-width: var(--composer-width) !important; margin-inline: auto !important; width: 100% !important; }
+    [data-slot="aui_intro"] > div { max-width: var(--composer-width) !important; margin-inline: auto !important; }
+    [data-slot="composer-dock"] { width: calc(min(var(--composer-width), calc(100% - 2rem)) + 10px) !important; }`
   const curFamily = settings.family === 'System' ? 'system-ui, sans-serif' : `"${q(settings.family)}", system-ui, sans-serif`
 
   // Tab strip: zone tabs (portal), pane tabs, the single-session title chip and
@@ -468,6 +510,7 @@ function mountStyle(settings) {
     }
     ${tabCss}
     ${sessionCss}
+    ${widthCss}
     code, pre, kbd, samp {
       /* Space Grotesk for code (user override, Aug 2026). Not monospace. */
       font-family: "Space Grotesk", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
@@ -652,6 +695,20 @@ function Slider({ label, desc, value, min, max, step, display, onChange, auto, o
   ])
 }
 
+function WidthInput({ value }) {
+  const [text, setText] = useState(value)
+  useEffect(() => { setText(value) }, [value])
+  const apply = () => update({ chatWidth: cleanWidth(text) })
+  return el('div', { className: 'fc-row' }, [
+    el('input', {
+      className: 'fc-input fc-mono', style: { minHeight: 0 }, spellCheck: false, value: text,
+      placeholder: 'Custom: 768px, 50rem, 80%', onChange: e => setText(e.target.value),
+      onKeyDown: e => { if (e.key === 'Enter') apply() }, onBlur: () => { if (text !== value) apply() }
+    }),
+    el('button', { type: 'button', className: 'fc-btn', onClick: apply }, 'Apply')
+  ])
+}
+
 function Switch({ checked, onChange, label }) {
   return el('button', { type: 'button', role: 'switch', 'aria-checked': !!checked, 'aria-label': label, className: 'fc-switch', 'data-on': on(checked), onClick: () => onChange(!checked) })
 }
@@ -803,7 +860,7 @@ function FontControls() {
       el('div', { className: 'fc-logo' }, el('i', { className: 'codicon codicon-text-size' })),
       el('div', {}, [
         el('div', { className: 'fc-title' }, NAME),
-        el('div', { className: 'fc-sub' }, 'Persian & English fonts for Hermes')
+        el('div', { className: 'fc-sub' }, 'Fonts, sizes & chat width')
       ]),
       el('span', { className: 'fc-badge' }, 'v' + VERSION)
     ]),
@@ -882,6 +939,22 @@ function FontControls() {
         display: `${sesV}px`,
         onChange: v => update({ sessionSize: v }), onAuto: () => update({ sessionSize: 0 })
       })
+    ]),
+
+    // Chat width (absorbed from the standalone chat-width plugin)
+    el(Section, { title: 'Chat width', hint: 'Messages + composer' }, [
+      el('div', { className: 'fc-chips' }, WIDTH_PRESETS.map(w => el('button', {
+        type: 'button', className: 'fc-chip', 'data-on': on(s.chatWidth === w.value), title: w.value,
+        onClick: () => update({ chatWidth: w.value })
+      }, [w.label, el('span', { className: 'fc-chip-sub' }, w.value === '100%' ? '100%' : w.value.replace('px', ''))], w.value))),
+      el(Slider, {
+        label: 'Width', desc: s.chatWidth === '100%' ? 'Full width (Hermes default)' : (widthPx(s.chatWidth) ? 'Drag to fine-tune' : 'Custom CSS width'),
+        value: widthPx(s.chatWidth) || (s.chatWidth === '100%' ? WIDTH_MAX : 768), min: WIDTH_MIN, max: WIDTH_MAX, step: 10,
+        auto: s.chatWidth === '100%',
+        display: s.chatWidth === '100%' ? 'Full' : s.chatWidth,
+        onChange: v => update({ chatWidth: v + 'px' })
+      }),
+      el(WidthInput, { value: s.chatWidth })
     ]),
 
     // Live preview
@@ -984,7 +1057,7 @@ export default {
     ctx.register({
       id: ID + '-cmd',
       area: PALETTE_AREA,
-      data: { id: 'font.open', label: NAME + ': font settings', keywords: ['font', 'فونت', 'persian', 'typography', 'typeface', 'font size', 'line height', 'tab', 'session title'], run: () => $open.set(true) }
+      data: { id: 'font.open', label: NAME + ': fonts & chat width', keywords: ['font', 'فونت', 'persian', 'width', 'chat width', 'عرض', 'typography', 'typeface', 'font size', 'line height', 'tab', 'session title'], run: () => $open.set(true) }
     })
   }
 }
